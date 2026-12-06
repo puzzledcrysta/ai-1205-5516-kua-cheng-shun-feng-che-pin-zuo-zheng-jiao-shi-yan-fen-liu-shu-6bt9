@@ -8,7 +8,7 @@ from typing import Any
 from carpool_ab_arbiter.carpool_ab_ledger import CarpoolAbLedgerService
 from carpool_ab_arbiter.carpool_exp_registry import CarpoolExpRegistryService
 from carpool_ab_arbiter.carpool_srm_detector import CarpoolSrmDetectorService
-from carpool_ab_arbiter.core import load_ab_defaults
+from carpool_ab_arbiter.core import ArbiterStoreError, load_ab_defaults
 from carpool_ab_arbiter.fare_cuped_estimator import FareCupedEstimatorService
 from carpool_ab_arbiter.noshow_guard_breaker import NoshowGuardBreakerService
 from carpool_ab_arbiter.ride_layer_router import RideLayerRouterService
@@ -51,10 +51,22 @@ class CarpoolAbEngine:
         layer_payload: dict[str, Any],
         expected_revision: int | None = None,
     ) -> dict[str, Any]:
+        layer_id = str(layer_payload["layer_id"]).strip()
+        old_layer = None
+        try:
+            old_layer = self.registry.get_layer(layer_id)
+        except ArbiterStoreError:
+            old_layer = None
         snap = self.registry.publish_layer(layer_payload, expected_revision=expected_revision)
+        reconcile = None
+        if old_layer is not None:
+            new_layer = self.registry.get_layer(layer_id)
+            reconcile = self.breaker.reconcile_on_publish(old_layer, new_layer).to_dict()
+            snap = self.registry.snapshot()
         invalidations = self.sync_caches(snap.global_config_hash)
         return {
             "registry": snap.to_dict(),
+            "breaker_reconcile": reconcile,
             "cache_invalidations": invalidations,
         }
 
@@ -96,6 +108,24 @@ class CarpoolAbEngine:
         )
         invalidations = self.sync_caches(outcome.new_global_config_hash)
         res = outcome.to_dict()
+        res["cache_invalidations"] = invalidations
+        return res
+
+    def reset_noshow_breaker(self, payload: dict[str, Any]) -> dict[str, Any]:
+        result = self.breaker.reset_arm(
+            layer_id=str(payload["layer_id"]),
+            arm_id=str(payload["arm_id"]),
+            expected_revision=(
+                int(payload["expected_revision"]) if payload.get("expected_revision") is not None else None
+            ),
+            expected_config_hash=(
+                str(payload["expected_config_hash"])
+                if payload.get("expected_config_hash")
+                else None
+            ),
+        )
+        invalidations = self.sync_caches(result.new_global_config_hash)
+        res = result.to_dict()
         res["cache_invalidations"] = invalidations
         return res
 

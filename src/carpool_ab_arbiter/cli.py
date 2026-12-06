@@ -108,6 +108,18 @@ def _cmd_cuped_eval(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _cmd_reset_breaker(args: argparse.Namespace) -> dict[str, Any]:
+    engine = CarpoolAbEngine(args.db)
+    return engine.reset_noshow_breaker(
+        {
+            "layer_id": args.layer_id,
+            "arm_id": args.arm_id,
+            "expected_revision": args.expected_revision,
+            "expected_config_hash": args.expected_config_hash,
+        }
+    )
+
+
 def cli_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="carpool-ab-arbiter", description="Intercity carpool A/B arbiter CLI")
     parser.add_argument("--db", default=None, help="SQLite WAL db path")
@@ -134,6 +146,13 @@ def cli_main(argv: list[str] | None = None) -> int:
     trip_p.add_argument("--reason", default="cli_manual_eval")
     trip_p.add_argument("--db", default="./carpool_arbiter.db")
 
+    reset_p = sub.add_parser("reset-breaker", help="CAS recovery reset of an arm breaker")
+    reset_p.add_argument("--layer-id", required=True)
+    reset_p.add_argument("--arm-id", required=True)
+    reset_p.add_argument("--expected-revision", type=int, default=None)
+    reset_p.add_argument("--expected-config-hash", default=None)
+    reset_p.add_argument("--db", default="./carpool_arbiter.db")
+
     cuped_p = sub.add_parser("cuped-eval", help="Compute CUPED fare lift with pre-assign anti-leakage")
     cuped_p.add_argument("--obs-json", required=True)
     cuped_p.add_argument("--control-arm", required=True)
@@ -147,6 +166,7 @@ def cli_main(argv: list[str] | None = None) -> int:
         "assign-ride": _cmd_assign_ride,
         "check-srm": _cmd_check_srm,
         "trip-breaker": _cmd_trip_breaker,
+        "reset-breaker": _cmd_reset_breaker,
         "cuped-eval": _cmd_cuped_eval,
     }
     output = dispatch[args.action](args)

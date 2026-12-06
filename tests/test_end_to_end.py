@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -140,6 +141,90 @@ class TestCarpoolAbEndToEnd(unittest.TestCase):
                 cup_res = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(cup_res["ok"])
                 self.assertEqual(cup_res["leakage_rejected_count"], 1)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            t.join(timeout=2)
+
+
+    def test_http_server_breaker_publish_reconcile_and_reset_endpoints(self) -> None:
+        httpd, _ = launch_ab_server(host="127.0.0.1", port=0, db_path=str(self.db_path))
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            def _post(path: str, body: dict):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            trip = _post(
+                "/ab/breaker/evaluate",
+                {
+                    "layer_id": "layer_seat_pricing",
+                    "arm_id": "treat_dynamic_split",
+                    "completed_rides": 100,
+                    "noshow_rides": 30,
+                },
+            )
+            self.assertTrue(trip["state"]["tripped"])
+            revision = trip["state"]["layer_revision"]
+
+            # No-impact republish (identical arm specs) carries the trip onto the new revision.
+            published = _post(
+                "/ab/registry/publish",
+                {
+                    "layer": {
+                        "layer_id": "layer_seat_pricing",
+                        "layer_order": 1,
+                        "salt": "salt_seat_pricing_2026",
+                        "arms": [
+                            {"arm_id": "control_base", "low_bps": 0, "high_bps": 5000, "is_baseline": True, "logit_bias": 0.0},
+                            {"arm_id": "treat_dynamic_split", "low_bps": 5000, "high_bps": 8000, "is_baseline": False, "logit_bias": 0.15},
+                            {"arm_id": "treat_early_bird", "low_bps": 8000, "high_bps": 10000, "is_baseline": False, "logit_bias": -0.05},
+                        ],
+                    },
+                    "expected_revision": revision,
+                },
+            )
+            reconcile = published["breaker_reconcile"]
+            self.assertEqual(
+                reconcile["verdicts"][0]["verdict"],
+                "TRIP_CARRIED_IMPACT_UNCHANGED",
+            )
+
+            # A reset bound to the stale revision is rejected with 409 and leaves the trip live.
+            stale_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/ab/breaker/reset",
+                data=json.dumps(
+                    {
+                        "layer_id": "layer_seat_pricing",
+                        "arm_id": "treat_dynamic_split",
+                        "expected_revision": revision,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(stale_req, timeout=3)
+            self.assertEqual(ctx.exception.code, 409)
+
+            reset = _post(
+                "/ab/breaker/reset",
+                {
+                    "layer_id": "layer_seat_pricing",
+                    "arm_id": "treat_dynamic_split",
+                    "expected_revision": revision + 1,
+                },
+            )
+            self.assertEqual(reset["action_taken"], "RESET_TO_ACTIVE")
+            self.assertFalse(reset["state"]["tripped"])
         finally:
             httpd.shutdown()
             httpd.server_close()

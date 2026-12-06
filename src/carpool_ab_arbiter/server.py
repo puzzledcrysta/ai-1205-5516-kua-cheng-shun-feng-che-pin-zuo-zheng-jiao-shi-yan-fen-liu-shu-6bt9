@@ -12,6 +12,7 @@ from carpool_ab_arbiter import CarpoolAbEngine
 from carpool_ab_arbiter.core import (
     AllocationBudgetError,
     ArbiterStoreError,
+    BreakerResetConflictError,
     BucketBoundaryError,
     RegistryConflictError,
 )
@@ -20,10 +21,11 @@ AB_ROUTES: list[dict[str, str]] = [
     {"method": "GET", "path": "/healthz", "summary": "Arbiter health and active global config hash"},
     {"method": "GET", "path": "/routes", "summary": "Available HTTP JSON endpoints"},
     {"method": "GET", "path": "/ab/registry/active", "summary": "Active orthogonal layers and tripped arms"},
-    {"method": "POST", "path": "/ab/registry/publish", "summary": "Publish/update layer allocations summing to 10000 bps"},
+    {"method": "POST", "path": "/ab/registry/publish", "summary": "Publish/update layer allocations summing to 10000 bps and reconcile breaker trips"},
     {"method": "POST", "path": "/ab/route/assign", "summary": "Assign intercity carpool ride across orthogonal layers"},
     {"method": "POST", "path": "/ab/srm/evaluate", "summary": "Run Chi-square & G-test SRM evaluation"},
     {"method": "POST", "path": "/ab/breaker/evaluate", "summary": "Evaluate arm no-show guardrail and trip if exceeded"},
+    {"method": "POST", "path": "/ab/breaker/reset", "summary": "CAS recovery reset of an arm breaker keyed on config revision"},
     {"method": "POST", "path": "/ab/cuped/estimate", "summary": "Run CUPED fare lift estimator with causal covariate guard"},
     {"method": "GET", "path": "/ab/ledger/records", "summary": "Query SQLite WAL A/B decision ledger and summary"},
 ]
@@ -125,6 +127,9 @@ def build_arbiter_handler(engine: CarpoolAbEngine) -> type[BaseHTTPRequestHandle
                     return
                 if path == "/ab/breaker/evaluate":
                     self._emit(HTTPStatus.OK, True, engine.evaluate_noshow_breaker(body))
+                    return
+                if path == "/ab/breaker/reset":
+                    self._emit(HTTPStatus.OK, True, engine.reset_noshow_breaker(body))
                     return
                 if path == "/ab/cuped/estimate":
                     res = engine.estimate_cuped(

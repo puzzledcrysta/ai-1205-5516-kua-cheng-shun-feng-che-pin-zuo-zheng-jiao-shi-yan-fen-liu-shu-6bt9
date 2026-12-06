@@ -39,8 +39,16 @@ def arbitrate_layer_directives(
 
     directives: list[LayerDirective] = []
     for layer in sorted_layers:
-        tripped_arms = sorted(set(tripped_by_layer.get(layer.layer_id, [])))
         valid_arm_ids = {a.arm_id for a in layer.arms}
+        # Defensive filter: a trip whose arm is offline/unknown in this revision must never
+        # stay live in routing or get written onto fallback ledger entries.
+        tripped_arms = sorted(
+            {
+                arm_id
+                for arm_id in tripped_by_layer.get(layer.layer_id, [])
+                if arm_id in valid_arm_ids
+            }
+        )
         baseline_id = layer.baseline_arm().arm_id
 
         candidates: list[tuple[int, str, str, str]] = []

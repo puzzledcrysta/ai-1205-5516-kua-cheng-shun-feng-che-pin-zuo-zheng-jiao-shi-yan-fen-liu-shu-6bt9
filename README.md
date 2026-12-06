@@ -23,9 +23,10 @@ PYTHONPATH=src python3 -m carpool_ab_arbiter.server
 - `GET /healthz`：存活检查与全局 `global_config_hash` 状态
 - `GET /routes`：列出全部注册路由
 - `GET /ab/registry/active`：查看正交实验分层配置与当前熔断实验臂
-- `POST /ab/registry/publish`：校验半开区间 `[low_bps, high_bps)` 与精确 `10000 bps` 预算并发布层级配置
+- `POST /ab/registry/publish`：校验半开区间 `[low_bps, high_bps)` 与精确 `10000 bps` 预算并发布层级配置；发布后按臂实际影响指纹对账存量熔断（跟随/释放/终结）
 - `POST /ab/route/assign`：执行优先级仲裁与加盐哈希分流，写入决策台账
 - `POST /ab/srm/evaluate`：执行卡方 / G-test SRM 检验与零曝光护栏
-- `POST /ab/breaker/evaluate`：评估实验臂爽约率并自动熔断回退基线
+- `POST /ab/breaker/evaluate`：评估实验臂爽约率并自动熔断回退基线；熔断生效期间的零单/低流量上报只保留熔断、不新增记录
+- `POST /ab/breaker/reset`：以配置版本与熔断指纹做 CAS 手动恢复，重复调用幂等，过期版本/新熔断冲突返回 409
 - `POST /ab/cuped/estimate`：执行前验协变量防泄漏过滤与 Welford CUPED 收益评估
 - `GET /ab/ledger/records`：查询 SQLite WAL 分流台账与走廊暴露分布

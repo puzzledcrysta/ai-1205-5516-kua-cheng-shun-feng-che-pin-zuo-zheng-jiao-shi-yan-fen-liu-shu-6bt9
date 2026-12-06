@@ -27,6 +27,10 @@ class RegistryConflictError(ArbiterStoreError):
     """Raised on optimistic revision conflict during layer config mutation."""
 
 
+class BreakerResetConflictError(RegistryConflictError):
+    """Raised when a breaker reset targets a stale config revision or a newer trip."""
+
+
 @dataclass(frozen=True)
 class ArbiterStoreConfig:
     db_path: Path
@@ -59,7 +63,8 @@ _TABLES = (
         sample_count INTEGER NOT NULL,
         reason TEXT NOT NULL,
         config_hash TEXT NOT NULL,
-        tripped_ms INTEGER NOT NULL
+        tripped_ms INTEGER NOT NULL,
+        layer_revision INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -84,7 +89,15 @@ def _open_conn(cfg: ArbiterStoreConfig) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     for ddl in _TABLES:
         conn.execute(ddl)
+    _migrate_breaker_layer_revision(conn)
     return conn
+
+
+def _migrate_breaker_layer_revision(conn: sqlite3.Connection) -> None:
+    """Backfill layer_revision on breaker_trip_log for databases created before the publish-lifecycle revamp."""
+    columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(breaker_trip_log)").fetchall()}
+    if "layer_revision" not in columns:
+        conn.execute("ALTER TABLE breaker_trip_log ADD COLUMN layer_revision INTEGER NOT NULL DEFAULT 0")
 
 
 def run_read_query(cfg: ArbiterStoreConfig, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
